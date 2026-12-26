@@ -45,9 +45,12 @@ def handle_connection(func):
             if not args[0].is_connected:
                 if is_not_thread_safe:
                     args[0].mutex.acquire()
+                # The connection is kept per thread (see the 'conn' property): one connection shared
+                # by the threads mixes up its transaction state (fix of jesubiag, lekma fork 2.0.6)
                 args[0].conn = sql.connect(args[0].db_file_path,
                                            isolation_level=CONN_ISOLATION_LEVEL,
-                                           check_same_thread = is_not_thread_safe)
+                                           timeout=15,
+                                           check_same_thread=True)
                 args[0].is_connected = True
                 conn = args[0].conn
             return func(*args, **kwargs)
@@ -78,6 +81,18 @@ class SQLiteDatabase(db_base.BaseDatabase):
     @is_connected.setter
     def is_connected(self, val):
         self.local_storage.is_connected = val
+
+    @property
+    def conn(self):
+        # One connection per thread: 'is_connected' is per thread too, a shared connection was
+        # replaced by the first call of every thread while the others still used it, and the
+        # BEGIN/COMMIT of 'set_values' of two threads mixed ("cannot start a transaction within
+        # a transaction" / "cannot commit - no transaction is active")
+        return getattr(self.local_storage, 'conn', None)
+
+    @conn.setter
+    def conn(self, val):
+        self.local_storage.conn = val
 
     def _initialize_connection(self):
         try:
@@ -251,8 +266,16 @@ class SQLiteDatabase(db_base.BaseDatabase):
                 records_values.append((key, value_str, value_str, key))
         cur = self.get_cursor()
         cur.execute("BEGIN TRANSACTION;")
-        self._executemany_non_query(query, records_values, cur)
-        cur.execute("COMMIT;")
+        try:
+            self._executemany_non_query(query, records_values, cur)
+            cur.execute("COMMIT;")
+        except Exception:
+            # The connection stays open for the thread, it must not be left inside the transaction
+            try:
+                cur.execute("ROLLBACK;")
+            except sql.Error:
+                pass
+            raise
 
     @handle_connection
     def delete_key(self, key, table=db_utils.TABLE_APP_CONF):
