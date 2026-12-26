@@ -8,12 +8,15 @@
     See LICENSES/MIT.md for more information.
 """
 from typing import TYPE_CHECKING
+import time
+
+import requests.exceptions as req_exceptions
 
 from resources.lib import common
 from resources.lib.common.cache_utils import CACHE_BOOKMARKS, CACHE_COMMON, CACHE_MANIFESTS
-from resources.lib.common.exceptions import InvalidVideoListTypeError
 from resources.lib.globals import G
 from resources.lib.services.nfsession.msl.msl_utils import EVENT_ENGAGE, EVENT_START, EVENT_STOP, EVENT_KEEP_ALIVE
+from resources.lib.utils import graphql_params
 from resources.lib.utils.api_paths import build_paths, EVENT_PATHS
 from resources.lib.utils.esn import get_esn
 from resources.lib.utils.logging import LOG
@@ -54,7 +57,17 @@ class AMVideoEvents(ActionManager):
             return
         if (not data['is_played_from_strm'] or
                 (data['is_played_from_strm'] and G.ADDON.getSettingBool('sync_watched_status_library'))):
-            self.event_data = self._get_event_data(self.videoid)
+            # The player data and the detail of the website first, like the website player
+            self.event_data = self._get_event_data_graphql(self.videoid)
+            if not self.event_data:
+                try:
+                    self.event_data = self._get_event_data(self.videoid)
+                except (req_exceptions.HTTPError, KeyError, TypeError) as exc:
+                    if not graphql_params.is_old_api_unavailable(exc):
+                        raise
+                    LOG.warn('AMVideoEvents: the video event path failed ({}), reading /metadata',
+                             getattr(getattr(exc, 'response', None), 'status_code', None) or type(exc).__name__)
+                    self.event_data = self._get_event_data_metadata(self.videoid)
             self.event_data['videoid'] = self.videoid
             self.event_data['is_played_by_library'] = data['is_played_from_strm']
         else:
@@ -62,20 +75,11 @@ class AMVideoEvents(ActionManager):
 
     def on_playback_started(self, player_state):
         self.event_data['manifest'] = _get_manifest(self.videoid)
-        # Clear continue watching list data on the cache, to force loading of new data
-        # but only when the videoid not exists in the continue watching list
-        try:
-            videoid_exists, list_id = self.directory_builder.get_continuewatching_videoid_exists(
-                str(self.videoid_parent.value))
-            if not videoid_exists:
-                # Delete the cache of continueWatching list
-                G.CACHE.delete(CACHE_COMMON, list_id, including_suffixes=True)
-                # When the continueWatching context is invalidated from a refreshListByContext call
-                # the LoCo need to be updated to obtain the new list id, so we delete the cache to get new data
-                G.CACHE.delete(CACHE_COMMON, 'loco_list')
-        except InvalidVideoListTypeError:
-            # Ignore possible "No lists with context xxx available" exception due to a new profile without data
-            pass
+        # The Continue Watching list is read fresh from the website (GraphQL), only the rows of the home
+        # page are kept for a while: forget them so the title shows up there after the playback.
+        # No request is needed for this (the previous way asked the old LoCo API at every playback)
+        self.directory_builder.forget_home_rows()
+        G.CACHE.delete(CACHE_COMMON, 'loco_list')
 
     def on_tick(self, player_state):
         if player_state['nf_is_ads_stream']:
@@ -189,24 +193,102 @@ class AMVideoEvents(ActionManager):
         else:
             is_in_mylist = videoid_data['queue'].get('value', {}).get('inQueue', False)
 
-        bookmark_pos = videoid_data['bookmarkPosition']['value']
+        bookmark_pos = (videoid_data.get('bookmarkPosition') or {}).get('value', -1)
         resume_position = bookmark_pos if bookmark_pos > -1 else None
+        # Netflix no longer gives all the fields (requestId, watched), read them tolerantly (SchapplM fork)
+        track_ids = (videoid_data.get('trackIds') or {}).get('value') or {}
         event_data = {'resume_position': resume_position,
-                      'runtime': videoid_data['runtime']['value'],
-                      'request_id': videoid_data['requestId']['value'],
-                      'watched': videoid_data['watched']['value'],
+                      'runtime': (videoid_data.get('runtime') or {}).get('value'),
+                      'request_id': (videoid_data.get('requestId') or {}).get('value'),
+                      'watched': (videoid_data.get('watched') or {}).get('value', False),
                       'is_in_mylist': is_in_mylist}
         if videoid.mediatype == common.VideoId.EPISODE:
-            event_data['track_id'] = videoid_data['trackIds']['value']['trackId_jawEpisode']
+            event_data['track_id'] = track_ids.get('trackId_jawEpisode')
         else:
-            event_data['track_id'] = videoid_data['trackIds']['value']['trackId_jaw']
+            event_data['track_id'] = track_ids.get('trackId_jaw')
         return event_data
+
+    def _get_event_data_graphql(self, videoid):
+        """The event data out of the GraphQL player data and detail
+
+        A title has no track id of its own: the website sends the one of the row it was opened from
+        (loggingData.trackId of the GraphQL row), the one remembered when the row was listed here;
+        an episode without a row takes the one of the episode selector of the website player,
+        a movie without a row (library, search) is sent with 0"""
+        start_data = self.nfsession.graphql_playback_start_data(videoid.value)
+        video = self.nfsession._graphql_video_metadata(videoid.value)  # pylint: disable=protected-access
+        if not video and not start_data:
+            return {}
+        is_in_mylist = video.get('isInPlaylist')
+        if videoid.mediatype == common.VideoId.EPISODE and videoid.tvshowid:
+            parent = self.nfsession._graphql_video_metadata(videoid.tvshowid)  # pylint: disable=protected-access
+            is_in_mylist = parent.get('isInPlaylist')
+        # The player data is what the website player resumes from, the detail is the second source
+        position = start_data.get('position') or (video.get('bookmark') or {}).get('offset') or 0
+        return {
+            'resume_position': position if position > 0 else None,
+            'runtime': start_data.get('runtimeSec') or video.get('runtime') or 0,
+            'request_id': '',
+            'watched': False,
+            'is_in_mylist': bool(is_in_mylist),
+            'track_id': self._track_id(videoid)
+        }
+
+    def _track_id(self, videoid):
+        """The track id of the row the title was opened from; for an episode without one, the track id
+        the website player gives to its episode selector (PlayerMetadataTrackIds)"""
+        track_id = _row_track_id(videoid)
+        if not track_id and videoid.mediatype == common.VideoId.EPISODE:
+            try:
+                track_id = int(self.nfsession.graphql_player_track_ids().get('episodeSelectorTrackId') or 0)
+            except (TypeError, ValueError):
+                track_id = 0
+        return track_id
+
+    def _get_event_data_metadata(self, videoid):
+        parent_id = videoid.tvshowid if videoid.mediatype == common.VideoId.EPISODE else videoid.value
+        metadata_data = self.nfsession.get_safe(
+            endpoint='metadata',
+            params={'movieid': parent_id, '_': int(time.time() * 1000)})
+        item = metadata_data.get('video', {})
+        if videoid.mediatype == common.VideoId.EPISODE:
+            for season in item.get('seasons', []):
+                for episode in season.get('episodes', []):
+                    if str(episode.get('id')) == videoid.value:
+                        item = episode
+                        break
+                else:
+                    continue
+                break
+        bookmark = item.get('bookmark') or {}
+        bookmark_position = bookmark.get('offset') or item.get('bookmarkPosition') or 0
+        track_ids = item.get('trackIds') or {}
+        return {
+            'resume_position': bookmark_position if bookmark_position and bookmark_position > -1 else None,
+            'runtime': item.get('runtime') or 0,
+            'request_id': item.get('requestId') or '',
+            'watched': bool(bookmark.get('watchedDate') or item.get('watched')),
+            'is_in_mylist': False,
+            'track_id': track_ids.get('trackId_jawEpisode') or track_ids.get('trackId_jaw') or 0
+        }
 
     def _get_video_raw_data(self, videoids):
         """Retrieve raw data for specified video id's"""
         video_ids = [int(videoid.value) for videoid in videoids]
         LOG.debug('Requesting video raw data for {}', video_ids)
         return self.nfsession.path_request(build_paths(['videos', video_ids], EVENT_PATHS))
+
+
+def _row_track_id(videoid):
+    from resources.lib.services.nfsession.directorybuilder.dir_builder_items import ROW_TRACK_IDS
+    # A row lists the show of an episode
+    for video_id in (videoid.value, videoid.tvshowid):
+        if video_id and str(video_id) in ROW_TRACK_IDS:
+            try:
+                return int(ROW_TRACK_IDS[str(video_id)])
+            except (TypeError, ValueError):
+                break
+    return 0
 
 
 def _get_manifest(videoid):

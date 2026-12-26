@@ -48,7 +48,8 @@ class SessionCookie(SessionBase):
             for cookie in list(self.session.cookies):
                 if cookie.name != cookie_name:
                     continue
-                if cookie.expires <= int(time.time()):
+                # A session cookie has no expiry (None), e.g. some of an NFAuthentication.key (#1786)
+                if cookie.expires is not None and cookie.expires <= int(time.time()):
                     LOG.info('Login is expired')
                     return False
         return True

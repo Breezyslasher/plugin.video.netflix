@@ -76,11 +76,13 @@ def get_credentials():
     """
     email = G.LOCAL_DB.get_value('account_email')
     password = G.LOCAL_DB.get_value('account_password')
-    verify_credentials(email and password)
+    # The password is optional: Netflix can verify the account with the code it
+    # sends by e-mail, and then there is no password to keep
+    verify_credentials(email)
     try:
         return {
             'email': decrypt_string(email),
-            'password': decrypt_string(password)
+            'password': decrypt_string(password) if password else ''
         }
     except Exception as exc:  # pylint: disable=broad-except
         raise MissingCredentialsError('Existing credentials could not be decrypted') from exc
@@ -93,9 +95,10 @@ def check_credentials():
     email = G.LOCAL_DB.get_value('account_email')
     password = G.LOCAL_DB.get_value('account_password')
     try:
-        verify_credentials(email and password)
+        verify_credentials(email)
         decrypt_string(email)
-        decrypt_string(password)
+        if password:
+            decrypt_string(password)
         return True
     except Exception:  # pylint: disable=broad-except
         return False
@@ -105,8 +108,9 @@ def set_credentials(credentials):
     """
     Encrypt account credentials and save them.
     """
+    password = credentials.get('password')
     G.LOCAL_DB.set_value('account_email', encrypt_string(credentials['email']))
-    G.LOCAL_DB.set_value('account_password', encrypt_string(credentials['password']))
+    G.LOCAL_DB.set_value('account_password', encrypt_string(password) if password else None)
 
 
 def purge_credentials():

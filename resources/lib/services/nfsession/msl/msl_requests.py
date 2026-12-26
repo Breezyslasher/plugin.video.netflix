@@ -82,6 +82,26 @@ class MSLRequests(MSLRequestBuilder):
         # user id token obtained in the response.
         LOG.debug('Requesting logblog')
         endpoint_url = ENDPOINTS['logblobs'] + create_req_params('bind')
+        owner_guid = G.LOCAL_DB.get_guid_owner_profile()
+        # The token is saved from whatever answers with one, the scheme that asked for it
+        # does not matter, so the cookies are tried before the password: when they are
+        # accepted the account never needs a password at all
+        try:
+            self.chunked_request(endpoint_url,
+                                 self.build_request_data('/logblob', generate_logblobs_params()),
+                                 get_esn(),
+                                 msl_auth_scheme=MSL_AUTH_NETFLIXID)
+            if self.crypto.get_user_id_token(owner_guid):
+                LOG.info('MSL: the owner token was obtained with the cookies')
+                return
+            LOG.warn('MSL: the cookies did not return the owner token, asking with the password')
+        except (MSLError, req_exceptions.RequestException, KeyError) as exc:
+            LOG.warn('MSL: the cookies were refused for the owner token ({}), '
+                     'asking with the password', type(exc).__name__)
+        if not common.get_credentials().get('password'):
+            raise MSLError('This device asks the password of the account to play a video, '
+                           'but the account was verified with the code sent by e-mail '
+                           'and no password was kept. Sign in again typing the password.')
         response = self.chunked_request(endpoint_url,
                                         self.build_request_data('/logblob', generate_logblobs_params()),
                                         get_esn(),
@@ -128,7 +148,15 @@ class MSLRequests(MSLRequestBuilder):
                 # but the current token does not exist, or it is expired
                 # to avoid perform an additional request (_get_owner_user_id_token) we use MSL_AUTH_EMAIL_PASSWORD auth
                 # that will provide us the owner token id in the response
-                return {'auth_scheme': MSL_AUTH_EMAIL_PASSWORD}
+                if common.get_credentials().get('password'):
+                    return {'auth_scheme': MSL_AUTH_EMAIL_PASSWORD}
+                # Without a password the token has to be asked apart, which is where
+                # the cookies are tried, and it costs the request this branch saves
+                self._get_owner_user_id_token()
+                user_id_token = self.crypto.get_user_id_token(owner_profile_guid)
+                if user_id_token is None:
+                    raise MSLError('Cannot get user token id of owner / main profile.')
+                return {'use_switch_profile': False, 'user_id_token': user_id_token}
             # The request need to be executed from a non-owner (main) profile,
             # but the current token does not exist, or it is expired
             # then we need to enable MSL profile switching

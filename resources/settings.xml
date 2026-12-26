@@ -59,6 +59,11 @@
                         <dependency type="visible" setting="sync_watched_status">true</dependency>
                     </dependencies>
                 </setting>
+                <setting id="list_load_cast" type="boolean" label="30771" help="30772">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
                 <setting id="marks_tvshow_started" type="boolean" label="30701" help="30702">
                     <level>0</level>
                     <default>false</default>
@@ -448,6 +453,11 @@
                         <dependency type="visible" setting="show_menu_mylist">true</dependency>
                     </dependencies>
                 </setting>
+                <setting id="show_menu_homerows" type="boolean" label="30750" help="30751">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
                 <setting id="show_menu_continuewatching" type="boolean" label="30168" help="">
                     <level>0</level>
                     <default>true</default>
@@ -556,6 +566,26 @@
                     <dependencies>
                         <dependency type="visible" setting="show_menu_assistiveaudio">true</dependency>
                     </dependencies>
+                </setting>
+                <setting id="show_menu_notifications" type="boolean" label="30763" help="">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="show_menu_viewinghistory" type="boolean" label="30769" help="">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="show_menu_ratedtitles" type="boolean" label="30774" help="">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="show_menu_popularsearches" type="boolean" label="30765" help="">
+                    <level>0</level>
+                    <default>true</default>
+                    <control type="toggle"/>
                 </setting>
                 <setting id="show_menu_recommendations" type="boolean" label="30001" help="">
                     <level>0</level>

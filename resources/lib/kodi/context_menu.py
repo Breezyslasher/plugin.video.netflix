@@ -31,9 +31,15 @@ def generate_context_menu_profile(profile_guid, is_autoselect, is_autoselect_lib
         _ctx_item('profile_autoselect_library', None,
                   {**params, 'operation': 'remove' if is_autoselect_library else 'set'},
                   label_format='●' if is_autoselect_library else '○'),
-        _ctx_item('profile_parental_control', None, params)
+        _ctx_item('profile_parental_control', None, params),
+        _ctx_item('profile_lock', None,
+                  {**params, 'operation': 'remove' if is_pin_locked else 'set'},
+                  label_format='●' if is_pin_locked else '○')
     ]
     if is_pin_locked:
+        # Netflix changes a PIN with the same action it sets one, so a locked
+        # profile is offered the change too and not only the removal
+        items.append(_ctx_item('profile_lock_change', None, {**params, 'operation': 'set'}))
         items.append(_ctx_item('profile_remember_pin', None, params, label_format='●' if is_remember_pin else '○'))
     return items
 
@@ -57,7 +63,7 @@ def generate_context_menu_remind_me(videoid, is_set, trackid):
 
 
 def generate_context_menu_items(videoid, is_in_mylist, perpetual_range_start=None, add_remove_watched_status=False,
-                                trackid=None):
+                                trackid=None, menu_id=None):
     """Generate context menu items for a listitem"""
     items = []
 
@@ -79,11 +85,20 @@ def generate_context_menu_items(videoid, is_in_mylist, perpetual_range_start=Non
     if (videoid.mediatype != common.VideoId.SUPPLEMENTAL and
             videoid.mediatype in [common.VideoId.MOVIE, common.VideoId.SHOW]):
         items.insert(0, _ctx_item('trailer', videoid))
+        items.insert(0, _ctx_item('similar', videoid))
 
     if videoid.mediatype in [common.VideoId.MOVIE, common.VideoId.SHOW] and trackid is not None:
         list_action = 'remove_from_list' if is_in_mylist else 'add_to_list'
         items.insert(0, _ctx_item(list_action, videoid, {'perpetual_range_start': perpetual_range_start,
                                                          'trackid': trackid}))
+
+    if videoid.mediatype == common.VideoId.SHOW:
+        # The reminder of the new episodes of a show (the website offers it only for some shows)
+        items.append(_ctx_item('rolling_reminder', videoid))
+
+    if menu_id == 'viewingHistory' and videoid.mediatype in [common.VideoId.MOVIE, common.VideoId.SHOW]:
+        items.insert(0, _ctx_item('hide_all_viewings', videoid))
+        items.insert(0, _ctx_item('hide_viewing', videoid))
 
     if videoid.mediatype in [common.VideoId.MOVIE, common.VideoId.EPISODE]:
         # Add menu to allow change manually the watched status when progress manager is enabled

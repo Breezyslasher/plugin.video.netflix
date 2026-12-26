@@ -35,26 +35,35 @@ LENGTH_ATTRIBUTES = {
 
 """Predefined lambda expressions that return the number of video results within a path response dict"""
 
-ART_PARTIAL_PATHS = [ # art moved to graphql endpoint
-    ['boxarts', [ART_SIZE_SD, ART_SIZE_FHD, ART_SIZE_POSTER], 'jpg', 'value'],
-    ['interestingMoment', [ART_SIZE_SD, ART_SIZE_FHD], 'jpg', 'value'],
-    ['artWorkByType', 'LOGO_BRANDED_HORIZONTAL', '_550x124', 'png', 'value'],  # 11/05/2020 same img of bb2OGLogo
-    ['storyArt', ART_SIZE_SD, 'jpg', 'value']  # 11/05/2020 same img of BGImages
+# The old API (pathEvaluator) is only the backup of GraphQL. Netflix has retired its image paths:
+# a request that holds one of them is refused as a whole (HTTP 404), and it no longer gives some
+# fields. The paths below are the ones it still answers (as upstream CastagnaIT "wip" of 07/2026);
+# the images come in 'itemSummary' (boxArt), the add-on reads the posters through GraphQL.
+ART_PARTIAL_PATHS = [
+    ['itemSummary']
 ]
 
-# Old image paths for reference
+# The layout of the images inside a video item: no longer asked to the old API (HTTP 404), the
+# GraphQL parsers fill the items in the same layout and parse_art reads them by index
+ART_PARSE_PATHS = [
+    ['boxarts', [ART_SIZE_SD, ART_SIZE_FHD, ART_SIZE_POSTER], 'jpg', 'value'],
+    ['interestingMoment', [ART_SIZE_SD, ART_SIZE_FHD], 'jpg', 'value'],
+    ['artWorkByType', 'LOGO_BRANDED_HORIZONTAL', '_550x124', 'png', 'value'],
+    ['storyArt', ART_SIZE_SD, 'jpg', 'value']
+]
+# Retired image paths (HTTP 404), for reference
 # ['bb2OGLogo', '_550x124', 'png', 'value']
 # ['BGImages', '720', 'jpg', 'value']
+# Fields no longer given: requestId, regularSynopsis, evidence, info, dpSupplementalMessage, watched,
+# sequiturEvidence, promoVideo, tags
 
 
 VIDEO_LIST_PARTIAL_PATHS = [
     [['summary', 'title', 'synopsis', 'queue', 'inRemindMeList',
       'episodeCount', 'maturity', 'runtime', 'seasonCount', 'availability', 'trackIds',
       'releaseYear', 'userRating', 'numSeasonsLabel', 'bookmarkPosition', 'creditsOffset',
-      'delivery', 'availability', 'itemSummary']]
-    #,[['genres', 'tags', 'creators', 'directors', 'cast'],
-    # {'from': 0, 'to': 10}, ['id', 'name']]
-]# + ART_PARTIAL_PATHS
+      'delivery', 'itemSummary']]
+]
 
 VIDEO_LIST_BASIC_PARTIAL_PATHS = [
     [['queue', 'summary']]
@@ -70,23 +79,23 @@ GENRE_PARTIAL_PATHS = [
 SEASONS_PARTIAL_PATHS = [
     ['seasonList', RANGE_PLACEHOLDER, 'summary'],
     ['title']
-]# + ART_PARTIAL_PATHS
+]
 
 EPISODES_PARTIAL_PATHS = [
     [['summary', 'synopsis', 'title', 'runtime', 'releaseYear', 'queue',
       'maturity', 'userRating', 'bookmarkPosition', 'creditsOffset',
-      'delivery', 'trackIds', 'availability']],
+      'delivery', 'trackIds', 'availability', 'itemSummary']],
     [['genres', 'creators', 'directors', 'cast'],
      {'from': 0, 'to': 10}, ['id', 'name']]
-]# + ART_PARTIAL_PATHS
+]
 
 TRAILER_PARTIAL_PATHS = [
     [['availability', 'summary', 'synopsis', 'title', 'trackIds', 'delivery', 'runtime',
-      'bookmarkPosition', 'creditsOffset']]
-]# + ART_PARTIAL_PATHS
+      'bookmarkPosition', 'creditsOffset', 'itemSummary']]
+]
 
 EVENT_PATHS = [
-    [['requestId', 'title', 'runtime', 'queue', 'bookmarkPosition', 'watched', 'trackIds']]
+    [['title', 'runtime', 'queue', 'bookmarkPosition', 'trackIds']]
 ]
 
 VIDEO_LIST_RATING_THUMB_PATHS = [
@@ -112,7 +121,9 @@ INFO_MAPPINGS = [
     ('Duration', ['runtime', 'value']),
     # 'trailer' add the trailer button support to 'Information' window of ListItem, can be used from custom Kodi skins
     #   to reproduce a background promo video when a ListItem is selected
+    ('Trailer', ['trailerUrl', 'value']),
     ('Trailer', ['promoVideo', 'value', 'id']),
+    ('Trailer', ['promoVideo', 'value', 'videoId']),
     # ListItem.DateAdded: Removed for now, the actual use of this property for tvshow ListItem type is not clear,
     #                     the documentation says "date of adding in the library", but kodi developers say that
     #                     is used as the latest update date
@@ -124,8 +135,7 @@ INFO_TRANSFORMATIONS = {
     'Season': lambda s_value: _convert_season(s_value),
     'Rating': lambda r: r / 10,
     'PlayCount': lambda w: int(w),
-    'Trailer': lambda video_id: common.build_url(pathitems=[common.VideoId.SUPPLEMENTAL, str(video_id)],
-                                                 mode=G.MODE_PLAY),
+    'Trailer': lambda video_id: _convert_trailer(video_id),
     'DateAdded': lambda ats: common.strf_timestamp(int(ats / 1000), '%Y-%m-%d %H:%M:%S')
 }
 
@@ -142,6 +152,13 @@ def _convert_season(value):
         return value
     # isdigit is needed to filter out non numeric characters from 'shortName' key
     return int(''.join([n for n in value if n.isdigit()] or '0'))
+
+
+def _convert_trailer(value):
+    if isinstance(value, str) and (value.startswith('http') or value.startswith('plugin://')):
+        return value
+    return common.build_url(pathitems=[common.VideoId.SUPPLEMENTAL, str(value)],
+                            mode=G.MODE_PLAY)
 
 
 def build_paths(base_path, partial_paths):

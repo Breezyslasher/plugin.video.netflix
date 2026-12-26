@@ -10,6 +10,7 @@
 import base64
 import json
 
+import xbmc
 import xbmcgui
 import xbmcplugin
 
@@ -67,6 +68,12 @@ def _play(videoid, is_played_from_strm=False):
         xbmcplugin.endOfDirectory(G.PLUGIN_HANDLE, succeeded=False)
         return
 
+    # A title not yet released (or out of its window) is refused by Netflix with an MSL error: tell it
+    # before the playback, with the date Netflix shows, and offer the reminder
+    if not _check_playable(videoid):
+        xbmcplugin.setResolvedUrl(handle=G.PLUGIN_HANDLE, succeeded=False, listitem=xbmcgui.ListItem())
+        return
+
     # Generate the xbmcgui.ListItem to be played
     list_item = get_inputstream_listitem(videoid)
 
@@ -93,6 +100,32 @@ def _play(videoid, is_played_from_strm=False):
         'is_played_from_strm': is_played_from_strm,
         'resume_position': resume_position})
     xbmcplugin.setResolvedUrl(handle=G.PLUGIN_HANDLE, succeeded=True, listitem=list_item)
+
+
+def _check_playable(videoid):
+    """False when Netflix does not let the title play now (the user has been told)"""
+    try:
+        playability = common.make_call('get_playability', videoid.value)
+    except Exception as exc:  # pylint: disable=broad-except
+        LOG.debug('PLAYABILITY: check failed ({}), playing', type(exc).__name__)
+        return True
+    if playability.get('is_playable', True):
+        return True
+    title = playability.get('title') or xbmc.getInfoLabel('ListItem.Label') or 'Netflix'
+    # Netflix tells the date itself ("Coming December 8"), otherwise the reason it gives
+    message = playability.get('message') or common.get_local_string(30620).format(
+        ', '.join(playability.get('causes') or []) or '--')
+    if playability.get('in_remind_me'):
+        ui.show_ok_dialog(title, message)
+        return False
+    if ui.show_yesno_dialog(title, f'{message}[CR][CR]{common.get_local_string(30773)}'):
+        try:
+            from resources.lib.utils import api_requests as api
+            api.update_remindme('add', videoid, None)
+            ui.show_notification(common.get_local_string(30622).format('+'))
+        except Exception as exc:  # pylint: disable=broad-except
+            LOG.error('PLAYABILITY: the reminder of {} failed ({})', videoid, exc)
+    return False
 
 
 def get_inputstream_listitem(videoid):
@@ -123,10 +156,15 @@ def get_inputstream_listitem(videoid):
         key='inputstream.adaptive.stream_headers',
         value=f'user-agent={common.get_user_agent()}')
 
-    # Set PSSH/KID to pre-initialize the DRM to get challenge/session ID data in the ISA manifest proxy callback
-    pre_init_data = ''
-    if common.get_system_platform() != 'android':
-        pre_init_data = PSSH_KID
+    # Set PSSH/KID to pre-initialize the DRM, so ISA generates a challenge and a session ID
+    # and sends them to the manifest proxy callback. The licensed manifest request needs the
+    # device-CDM challenge: without it the server has no security-level information for this
+    # session and falls back to the lowest rendition ladder. Every platform gets it, L1 and
+    # L3 alike; the server decides the ladder from the level the challenge reports.
+    # On Android the manifest-bundled license is not used (see MSLHandler.get_manifest): ISA
+    # opens its own DRM session for playback and cannot reuse the pre-init session, so the
+    # normal license request keeps doing the work.
+    pre_init_data = PSSH_KID
 
     if G.KODI_VERSION < '22':
         list_item.setProperty(
@@ -141,7 +179,7 @@ def get_inputstream_listitem(videoid):
         list_item.setProperty(
             key='inputstream.adaptive.server_certificate',
             value=INPUTSTREAM_SERVER_CERTIFICATE)
-        if common.get_system_platform() != 'android':
+        if pre_init_data:
             list_item.setProperty(
                 key='inputstream.adaptive.pre_init_data',
                 value=pre_init_data)

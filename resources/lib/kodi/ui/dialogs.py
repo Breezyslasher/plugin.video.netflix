@@ -27,11 +27,12 @@ def ask_credentials():
         heading=common.get_local_string(30005),
         type=xbmcgui.INPUT_ALPHANUM) or None
     common.verify_credentials(email)
+    # The password can be left empty: Netflix then verifies the account with the
+    # code it sends by e-mail, and it is asked for only if Netflix insists on it
     password = ask_for_password()
-    common.verify_credentials(password)
     return {
         'email': email.strip(),
-        'password': password.strip()
+        'password': password.strip() if password else ''
     }
 
 
